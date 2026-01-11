@@ -5,6 +5,7 @@ import time
 import random
 import platform
 import shutil
+import subprocess
 from pathlib import Path
 
 from PyQt5.QtWidgets import (
@@ -19,8 +20,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
 )
 from PyQt5.QtCore import Qt, QTimer, QRect
-from PyQt5.QtGui import QFont, QPainter, QColor, QFontInfo
-
+from PyQt5.QtGui import QFont, QFontInfo, QPainter, QColor
 
 CSV_FILE = "streams.csv"
 SETTINGS_FILE = "settings.json"
@@ -28,46 +28,139 @@ DEFAULT_META_DEBOUNCE_SEC = 3.0
 
 
 # -----------------------------
-# VLC detection
+# Utilities
 # -----------------------------
-def check_vlc_and_libvlc():
-    try:
-        import vlc
-    except ImportError:
-        return False, "python_vlc_missing"
-
-    if platform.system() == "Darwin":
-        if not Path("/Applications/VLC.app").exists():
-            return False, "vlc_missing"
-    else:
-        if not shutil.which("vlc"):
-            return False, "vlc_missing"
-
-    try:
-        vlc.Instance("--no-video")
-    except Exception:
-        return False, "libvlc_init_failed"
-
-    return True, None
-
-
-def show_vlc_error_dialog():
-    QMessageBox.critical(
-        None,
-        "VLC Required",
-        "VLC Media Player and python-vlc are required.",
-    )
-def mono_font(size=13, weight=QFont.Normal):
-    for name in (
-        "JetBrains Mono",
-        "Menlo",          # macOS default monospace
-        "SF Mono",
-        "Courier New",
-    ):
+def mono_font(size=13, weight=QFont.DemiBold):
+    for name in ("JetBrains Mono", "Menlo", "SF Mono", "Courier New"):
         f = QFont(name, size, weight)
         if QFontInfo(f).family() == name:
             return f
     return QFont(size=size, weight=weight)
+
+
+def check_vlc_and_libvlc():
+    system = platform.system()
+
+    # -----------------------------
+    # macOS
+    # -----------------------------
+    if system == "Darwin":
+        vlc_app = Path("/Applications/VLC.app")
+
+        if not vlc_app.exists():
+            QMessageBox.critical(
+                None,
+                "VLC Required",
+                "VLC Media Player is required.\n\n"
+                "Please install VLC from:\n"
+                "https://www.videolan.org\n\n"
+                "Make sure it is installed at:\n"
+                "/Applications/VLC.app"
+            )
+            return False
+
+        libvlc = vlc_app / "Contents/MacOS/lib/libvlc.dylib"
+        if not libvlc.exists():
+            QMessageBox.critical(
+                None,
+                "VLC Error",
+                "VLC is installed, but its libraries could not be found.\n\n"
+                "Please reinstall VLC."
+            )
+            return False
+
+        # Architecture check
+        try:
+            info = subprocess.check_output(["file", str(libvlc)], text=True)
+        except Exception:
+            QMessageBox.critical(
+                None,
+                "VLC Error",
+                "Unable to inspect VLC installation.\n\n"
+                "Please reinstall VLC."
+            )
+            return False
+
+        python_arch = platform.machine()
+
+        if python_arch == "x86_64" and "arm64" in info:
+            QMessageBox.critical(
+                None,
+                "VLC Architecture Mismatch",
+                "You are running the Intel (x86_64) version of this app under Rosetta,\n"
+                "but VLC installed on your system is Apple Silicon (arm64).\n\n"
+                "Please choose ONE of the following:\n\n"
+                "• Install the Intel (x86_64) version of VLC\n"
+                "• OR install/run the Apple Silicon (arm64) version of this app"
+            )
+            return False
+
+        if python_arch == "arm64" and "x86_64" in info:
+            QMessageBox.critical(
+                None,
+                "VLC Architecture Mismatch",
+                "You are running the Apple Silicon (arm64) version of this app,\n"
+                "but VLC installed on your system is Intel (x86_64).\n\n"
+                "Please choose ONE of the following:\n\n"
+                "• Install the Apple Silicon (arm64) version of VLC\n"
+                "• OR install/run the Intel (x86_64) version of this app"
+            )
+            return False
+
+        try:
+            import vlc  # noqa
+        except Exception as e:
+            QMessageBox.critical(
+                None,
+                "VLC Error",
+                "VLC is installed but could not be loaded.\n\n"
+                f"{e}\n\n"
+                "If you have multiple VLC installations, keep only one at:\n"
+                "/Applications/VLC.app"
+            )
+            return False
+
+        return True
+
+    # -----------------------------
+    # Windows
+    # -----------------------------
+    if system == "Windows":
+        if shutil.which("vlc"):
+            return True
+
+        QMessageBox.critical(
+            None,
+            "VLC Required",
+            "VLC Media Player was not found.\n\n"
+            "Please install it from:\n"
+            "https://www.videolan.org"
+        )
+        return False
+
+    # -----------------------------
+    # Linux
+    # -----------------------------
+    if system == "Linux":
+        if shutil.which("vlc"):
+            return True
+
+        QMessageBox.critical(
+            None,
+            "VLC Required",
+            "VLC Media Player was not found.\n\n"
+            "Install it using your package manager, for example:\n"
+            "sudo apt install vlc"
+        )
+        return False
+
+    QMessageBox.critical(
+        None,
+        "Unsupported Platform",
+        f"{system} is not supported."
+    )
+    return False
+
 
 # -----------------------------
 # Neon Equalizer (visual only)
@@ -102,24 +195,19 @@ class NeonEqualizer(QWidget):
                     self.levels[i] += (target - self.levels[i]) * 0.4
             self.update()
         except Exception:
-            pass  # NEVER allow Qt slot exceptions on macOS
+            pass
 
     def paintEvent(self, event):
         painter = QPainter(self)
         rect = self.rect()
-
         bar_w = rect.width() // self.bars
+
         on = QColor("#39ff14")
         off = QColor("#0b1f0b")
 
         for i, level in enumerate(self.levels):
             h = int(level * rect.height())
-            r = QRect(
-                i * bar_w + 2,
-                rect.height() - h,
-                bar_w - 4,
-                h,
-            )
+            r = QRect(i * bar_w + 2, rect.height() - h, bar_w - 4, h)
             painter.fillRect(r, on if h > 2 else off)
 
 
@@ -141,15 +229,18 @@ class RetroRadio(QMainWindow):
         self.settings = self.load_settings()
         self.current_index = self.restore_last_station()
 
-        self.vlc_instance = vlc.Instance("--no-video")
+        self.vlc_instance = vlc.Instance(
+            "--no-video",
+            "--quiet",
+            "--no-stats",
+            "--no-osd",
+        )
         self.player = self.vlc_instance.media_player_new()
 
-        # Metadata state
         self.last_played = None
         self.now_playing = None
         self._pending_meta = None
         self._pending_since = 0.0
-
         self.playing = False
 
         self.init_ui()
@@ -224,10 +315,7 @@ class RetroRadio(QMainWindow):
         self.last_label.setStyleSheet("color:#9aa4b2;font-size:10px;")
         self.now_label.setStyleSheet("color:#e6f1ff;font-size:15px;font-weight:600;")
         self.next_label.setStyleSheet("color:#9aa4b2;font-size:10px;")
-
-        # self.now_label.setFont(QFont("JetBrains Mono", 13))
-        self.now_label.setFont(mono_font(13, QFont.DemiBold))
-
+        self.now_label.setFont(mono_font(13))
 
         layout.addWidget(self.last_label)
         layout.addWidget(self.now_label)
@@ -244,14 +332,12 @@ class RetroRadio(QMainWindow):
 
         for b in (self.prev_btn, self.toggle_btn, self.next_btn, self.mute_btn):
             b.setFixedSize(60, 42)
+            controls.addWidget(b)
 
         self.prev_btn.clicked.connect(self.prev_stream)
         self.next_btn.clicked.connect(self.next_stream)
         self.toggle_btn.clicked.connect(self.toggle_playback)
         self.mute_btn.clicked.connect(self.toggle_mute)
-
-        for b in (self.prev_btn, self.toggle_btn, self.next_btn, self.mute_btn):
-            controls.addWidget(b)
 
         self.volume_slider = QSlider(Qt.Horizontal)
         self.volume_slider.setRange(0, 100)
@@ -280,8 +366,8 @@ class RetroRadio(QMainWindow):
         self.eq.set_active(True)
 
     def stop_stream(self):
-        self.player.stop()
         self.playing = False
+        self.player.stop()
         self.toggle_btn.setText("▶")
         self.eq.set_active(False)
         self.reset_metadata()
@@ -318,8 +404,8 @@ class RetroRadio(QMainWindow):
     def _update_metadata_safe(self):
         try:
             self.update_metadata()
-        except Exception as e:
-            print("Metadata error:", e)
+        except Exception:
+            pass
 
     def update_metadata(self):
         import vlc
@@ -331,7 +417,6 @@ class RetroRadio(QMainWindow):
         if media is None:
             return
 
-        media.parse_with_options(vlc.MediaParseFlag.network, timeout=300)
         title = media.get_meta(vlc.Meta.NowPlaying)
         if not title:
             return
@@ -344,8 +429,8 @@ class RetroRadio(QMainWindow):
             return
 
         if title == self.now_playing:
-            self.next_label.setText("")
             self._pending_meta = None
+            self.next_label.setText("")
             return
 
         if title != self._pending_meta:
@@ -365,12 +450,12 @@ class RetroRadio(QMainWindow):
 
     # ---------- Exit ----------
     def closeEvent(self, event):
+        self.playing = False
         try:
             self.meta_timer.stop()
             self.eq.timer.stop()
         except Exception:
             pass
-
         self.save_settings()
         self.player.stop()
         event.accept()
@@ -395,9 +480,7 @@ def main():
     QSlider::handle:horizontal { width:14px; background:#2de2e6; }
     """)
 
-    ok, _ = check_vlc_and_libvlc()
-    if not ok:
-        show_vlc_error_dialog()
+    if not check_vlc_and_libvlc():
         sys.exit(1)
 
     w = RetroRadio()
